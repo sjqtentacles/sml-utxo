@@ -11,6 +11,7 @@ struct
 
   exception DoubleSpend
   exception Overspend
+  exception DuplicateOutput
   exception InvalidTx of string
 
   type utxo = (outpoint * txout) list
@@ -45,7 +46,7 @@ struct
     | insertSorted k v ((k2, v2) :: rest) =
         case cmpOutpoint (k, k2) of
           LESS    => (k, v) :: (k2, v2) :: rest
-        | EQUAL   => (k, v) :: rest
+        | EQUAL   => raise DuplicateOutput
         | GREATER => (k2, v2) :: insertSorted k v rest
 
   fun removeKey (k : outpoint) [] = raise DoubleSpend
@@ -53,32 +54,25 @@ struct
         if cmpOutpoint (k, k2) = EQUAL then rest
         else (k2, v2) :: removeKey k rest
 
-  fun simpleHash (s : string) : string =
+  (* An injective encoding of the whole transaction: strings carry their length
+     and lists their count, so no choice of field contents can imitate another
+     transaction. *)
+  fun serialize (tx : tx) : string =
     let
-      val n = String.size s
-      fun go i acc =
-        if i >= n then acc
-        else go (i + 1) (Word32.+ (Word32.* (acc, 0w31),
-                                   Word32.fromInt (Char.ord (String.sub (s, i)))))
+      fun str s = Int.toString (String.size s) ^ ":" ^ s
+      fun int n = Int.toString n ^ ";"
+      fun word w = Word32.toString w ^ ";"
+      fun list f xs = int (List.length xs) ^ String.concat (List.map f xs)
+      fun input ({ prevout, scriptSig, sequence } : txin) =
+        str (#txid prevout) ^ int (#index prevout) ^ str scriptSig ^ word sequence
+      fun output ({ value, scriptPubKey } : txout) =
+        IntInf.toString value ^ ";" ^ str scriptPubKey
     in
-      Word32.toString (go 0 0w5381)
+      word (#version tx) ^ list input (#inputs tx)
+      ^ list output (#outputs tx) ^ word (#locktime tx)
     end
 
-  fun serializeOutpoint (pt : outpoint) =
-    #txid pt ^ ":" ^ Int.toString (#index pt)
-
-  (* Fold the scriptPubKey of each output into the txid so that two transactions
-     spending the same inputs to the same amounts but different recipients get
-     distinct ids. *)
-  fun txid (tx : tx) : txid =
-    let
-      val inStr  = String.concat (List.map (fn i => serializeOutpoint (#prevout i)) (#inputs tx))
-      val outStr = String.concat
-        (List.map (fn outp => IntInf.toString (#value outp) ^ "|" ^ #scriptPubKey outp ^ ";")
-                  (#outputs tx))
-    in
-      simpleHash (inStr ^ "#" ^ outStr)
-    end
+  fun txid (tx : tx) : txid = Sha256.hexDigest (serialize tx)
 
   fun sumValues (outs : txout list) : IntInf.int =
     List.foldl (fn (outp, acc) => IntInf.+ (acc, #value outp)) (IntInf.fromInt 0) outs
@@ -137,17 +131,24 @@ struct
   fun tryApply set tx = SOME (apply set tx) handle _ => NONE
 
   fun fee (set : utxo) (tx : tx) : IntInf.int =
-    if List.null (#inputs tx) then IntInf.fromInt 0
-    else
-      let
-        val inTotal =
-          List.foldl (fn (inp, acc) =>
-              case lookup set (#prevout inp) of
-                  NONE => raise DoubleSpend
-                | SOME txoutp => IntInf.+ (acc, #value txoutp))
-            (IntInf.fromInt 0) (#inputs tx)
-        val outTotal = sumValues (#outputs tx)
-      in IntInf.- (inTotal, outTotal) end
+    let
+      val () = validate tx
+    in
+      if List.null (#inputs tx) then IntInf.fromInt 0
+      else
+        let
+          val inTotal =
+            List.foldl (fn (inp, acc) =>
+                case lookup set (#prevout inp) of
+                    NONE => raise DoubleSpend
+                  | SOME txoutp => IntInf.+ (acc, #value txoutp))
+              (IntInf.fromInt 0) (#inputs tx)
+          val outTotal = sumValues (#outputs tx)
+        in
+          if IntInf.< (inTotal, outTotal) then raise Overspend
+          else IntInf.- (inTotal, outTotal)
+        end
+    end
 
   fun applyBlock set txs = List.foldl (fn (tx, acc) => apply acc tx) set txs
 

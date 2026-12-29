@@ -1,4 +1,6 @@
 $(SML_LIB)/basis/basis.mlb
 
+../sml-codec/sources.mlb
+
 utxo.sig
 utxo.sml

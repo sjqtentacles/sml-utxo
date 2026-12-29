@@ -148,6 +148,80 @@ struct
         in
           Harness.check "identical txs -> same id" (Utxo.txid a = Utxo.txid b);
           Harness.check "scriptPubKey changes id" (Utxo.txid a <> Utxo.txid c)
+        end;
+
+        Harness.section "txid covers every field unambiguously";
+        let
+          fun input (t, i, s, q) = { prevout = {txid = t, index = i}, scriptSig = s, sequence = q }
+          fun output (v, s) = { value = v, scriptPubKey = s }
+          fun tx (v, is, os, l) =
+            { version = v, inputs = map input is, outputs = map output os, locktime = l } : Utxo.tx
+          fun differ name (a, b) = Harness.check name (Utxo.txid a <> Utxo.txid b)
+          fun pay s = tx (0w1, [], [(100, s)], 0w0)
+          val one = [(1, "x")]
+          fun from i = tx (0w1, [i], one, 0w0)
+          val base = from ("A", 0, "s", 0w1)
+        in
+          (* SHA-256 of the encoding, computed with another implementation *)
+          Harness.checkString "known id"
+            ("e88864fc8ac81609f065ce189b06c73c61df3bfe8697135f404af39c5981ef19",
+             Utxo.txid (tx (0w1, [("ab", ~1, "sig", 0wxFFFFFFFF)],
+                            [(100, "alice"), (12345678901, "")], 0wx1F)));
+          differ "scripts Aa and BB" (pay "Aa", pay "BB");
+          differ "outpoints A:1,2B:0 and A:12,B:0"
+            (tx (0w1, [("A",1,"",0w0), ("2B",0,"",0w0)], one, 0w0),
+             tx (0w1, [("A",12,"",0w0), ("B",0,"",0w0)], one, 0w0));
+          differ "separators inside a script"
+            (pay "a;100|b", tx (0w1, [], [(100, "a"), (100, "b")], 0w0));
+          differ "version" (pay "a", tx (0w2, [], [(100, "a")], 0w0));
+          differ "locktime" (pay "a", tx (0w1, [], [(100, "a")], 0w1));
+          differ "sequence" (base, from ("A", 0, "s", 0w2));
+          differ "scriptSig" (base, from ("A", 0, "t", 0w1));
+          differ "previous index" (base, from ("A", 1, "s", 0w1));
+          differ "scriptSig moved into the txid" (from ("As", 0, "", 0w1), from ("A", 0, "s", 0w1))
+        end;
+
+        Harness.section "duplicate outputs are rejected";
+        let
+          val cb = makeCoinbase "c" 100 "alice"
+          val u1 = Utxo.apply u0 cb
+          val again = { version = 0w1, inputs = [], outputs = #outputs cb, locktime = 0w1 }
+          val u2 = Utxo.apply u1 again
+          val spent = Utxo.apply u1 (makeSpend (Utxo.txid cb) 0 100 "bob")
+          fun raisesDup f = (ignore (f ()); false) handle Utxo.DuplicateOutput => true
+          fun two s = { version = 0w1, inputs = [], locktime = 0w0
+                      , outputs = [{value = ii 1, scriptPubKey = s}, {value = ii 2, scriptPubKey = s}] }
+          val t2 = two "m"
+          val half = Utxo.apply (Utxo.apply u0 t2) (makeSpend (Utxo.txid t2) 0 1 "n")
+        in
+          Harness.check "same coinbase twice raises" (raisesDup (fn () => Utxo.apply u1 cb));
+          Harness.check "same coinbase twice in a block -> NONE"
+            (not (Option.isSome (Utxo.tryApplyBlock u0 [cb, cb])));
+          Harness.check "partly spent transaction still counts"
+            (raisesDup (fn () => Utxo.apply half t2));
+          Harness.checkInt "a different locktime makes it another coinbase" (2, Utxo.size u2);
+          Harness.check "and both coins count" (IntInf.compare (Utxo.totalValue u2, ii 200) = EQUAL);
+          Harness.checkInt "allowed again once fully spent" (2, Utxo.size (Utxo.apply spent cb))
+        end;
+
+        Harness.section "fee rejects what apply rejects";
+        let
+          val cb = makeCoinbase "f" 100 "x"
+          val u1 = Utxo.apply u0 cb
+          val cbId = Utxo.txid cb
+          val i0 = { prevout = {txid = cbId, index = 0}, scriptSig = "", sequence = 0w0 }
+          val dup = { version = 0w1, inputs = [i0, i0], locktime = 0w0
+                    , outputs = [{value = ii 50, scriptPubKey = "y"}] }
+          fun result f = IntInf.toString (f ())
+            handle Utxo.InvalidTx s => "InvalidTx " ^ s | Utxo.Overspend => "Overspend"
+                 | Utxo.DoubleSpend => "DoubleSpend"
+        in
+          Harness.checkString "duplicate input" ("InvalidTx duplicate input", result (fn () => Utxo.fee u1 dup));
+          Harness.checkString "overspend" ("Overspend", result (fn () => Utxo.fee u1 (makeSpend cbId 0 101 "y")));
+          Harness.checkString "exact spend" ("0", result (fn () => Utxo.fee u1 (makeSpend cbId 0 100 "y")));
+          Harness.checkString "missing input" ("DoubleSpend", result (fn () => Utxo.fee u0 (makeSpend cbId 0 1 "y")));
+          Harness.checkString "coinbase without outputs" ("InvalidTx no outputs",
+            result (fn () => Utxo.fee u0 { version = 0w1, inputs = [], outputs = [], locktime = 0w0 }))
         end
       end
     end
