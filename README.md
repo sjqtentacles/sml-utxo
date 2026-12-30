@@ -18,6 +18,7 @@ type tx       = { version : Word32.word, inputs : txin list
 
 exception DoubleSpend
 exception Overspend
+exception DuplicateOutput
 exception InvalidTx of string
 
 type utxo
@@ -79,10 +80,19 @@ val u3 = Utxo.applyBlock u0 [coinbase, spendTx]
 
 Spending a missing/already-spent output raises `DoubleSpend`; spending less than
 you consume is fine (the difference is the fee), but spending *more* raises
-`Overspend`. Coinbase transactions (no inputs) are allowed and have zero fee.
+`Overspend`. `fee` makes the same checks, so it never returns a number for a
+transaction that is invalid or overspends. Coinbase transactions (no inputs) are
+allowed and have zero fee.
 
-`txid` hashes the inputs **and** each output's value and `scriptPubKey`, so two
-transactions that differ only in recipient get distinct ids.
+Applying a transaction whose outputs are already in the set raises
+`DuplicateOutput` instead of overwriting the earlier coins (the BIP-30 rule).
+Two coinbases that pay the same amounts to the same scripts need different
+`locktime`s to count as different transactions.
+
+`txid` is the SHA-256 (64 hex digits) of an unambiguous encoding of every field,
+so two transactions that differ anywhere, for example only in recipient, get
+distinct ids. It is not Bitcoin's wire serialization, so it does not reproduce the
+ids of real Bitcoin transactions. SHA-256 comes from the vendored `sml-codec`.
 
 ## Example
 
@@ -91,12 +101,12 @@ transactions that differ only in recipient get distinct ids.
 ```
 $ make example
 Coinbase transaction:
-  txid = B395D97B
+  txid = 9f177ecf31eba78ce26a4220e43c207ad9e92dd57c2a5c6201c2b85b686f1f56
   utxo set size = 1
   output 0 value = 5000
 
 Spend transaction:
-  txid = 5140B22B
+  txid = ab1fc188159869187952b8d70281613ef8fd8b61a891207fb30ac053eb39dae7
   utxo set size = 1
   coinbase output spent = true
   new output 0 value = 4000

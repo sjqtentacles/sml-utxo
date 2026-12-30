@@ -11,6 +11,7 @@ sig
 
   exception DoubleSpend
   exception Overspend
+  exception DuplicateOutput   (* tx would create an outpoint that is still unspent *)
   exception InvalidTx of string
 
   type utxo
@@ -28,16 +29,25 @@ sig
   val balance     : utxo -> (string -> bool) -> IntInf.int
 
   (* ---- transaction processing ---- *)
+  (* 64 lowercase hex digits: SHA-256 over every field of the transaction, with
+     strings length-prefixed, so transactions that differ anywhere get distinct
+     ids. This is not Bitcoin's wire serialization, so the ids of real Bitcoin
+     transactions are not reproduced. *)
   val txid     : tx -> txid
   (* Structural validation: empty outputs, non-positive output values, and
      duplicate inputs all raise InvalidTx. (Coinbase = no inputs is allowed.) *)
   val validate : tx -> unit
-  (* The miner fee = sum(inputs spent) - sum(outputs). Raises if an input is
-     missing. Coinbase transactions have no fee (returns 0). *)
+  (* The miner fee = sum(inputs spent) - sum(outputs), never negative. Validates
+     first; raises InvalidTx, DoubleSpend if an input is missing, or Overspend
+     if the outputs exceed the inputs. Coinbase transactions have no fee
+     (returns 0). *)
   val fee      : utxo -> tx -> IntInf.int
 
   (* Apply a single transaction (validates first). Raises DoubleSpend /
-     Overspend / InvalidTx on failure. *)
+     Overspend / InvalidTx on failure, and DuplicateOutput if an output it
+     creates is already in the set, i.e. an identical transaction was applied
+     before and is not fully spent (the BIP-30 rule). Give two otherwise equal
+     coinbases different locktimes to tell them apart. *)
   val apply    : utxo -> tx -> utxo
   (* Non-raising variant: NONE on any failure. *)
   val tryApply : utxo -> tx -> utxo option
